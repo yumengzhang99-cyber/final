@@ -1,0 +1,31 @@
+:root { --report-blue: #4485C7; --report-burgundy: #A51C36; }
+body { font-family: Arial, sans-serif; color: #000; background: #fff; line-height: 1.65; }
+.navbar { background: var(--report-blue); padding-top: .8rem; padding-bottom: .8rem; }
+.navbar .navbar-brand, .navbar .nav-link, .navbar .navbar-toggler { color: #fff; }
+.navbar .nav-link.active { color: #fff; text-decoration: underline; text-underline-offset: .4rem; }
+h1, h2, h3, h4 { font-family: Arial, sans-serif; color: var(--report-burgundy); }
+h1.title { font-size: 2rem; line-height: 1.25; margin-bottom: 1rem; }
+h2 { font-size: 1.55rem; margin-top: 2.5rem; padding-bottom: .45rem; border-bottom: 1px solid #7ABBDB; }
+h3 { font-size: 1.2rem; margin-top: 1.8rem; }
+p { margin-bottom: 1rem; }
+a { color: var(--report-blue); }
+a:hover { color: var(--report-burgundy); }
+.table { font-size: .88rem; line-height: 1.45; }
+.table thead { color: var(--report-burgundy); border-bottom: 2px solid var(--report-blue); }
+.table caption { color: #000; font-size: .9rem; margin-bottom: .5rem; }
+.table tbody tr:nth-child(even) { background-color: rgba(122,187,219,.08); }
+.table th, .table td { padding: .6rem .7rem; }
+.cell-output-display { margin: 1rem 0 1.2rem; }
+.cell-output-display .html-widget { max-width: 100%; }
+#TOC { font-size: .85rem; }
+#TOC a { color: #000; }
+#TOC .nav-link.active { color: var(--report-burgundy); border-left-color: var(--report-burgundy); }
+.code-fold summary { color: var(--report-blue); font-size: .85rem; }
+@media (max-width: 767px) { h1.title { font-size: 1.65rem; } .table { font-size: .8rem; } }
+
+.study-characteristics th:nth-child(3),
+.study-characteristics td:nth-child(3) {
+  min-width: 7rem;
+  width: 7.5rem;
+  white-space: nowrap;
+}

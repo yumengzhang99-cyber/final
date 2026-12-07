@@ -1,0 +1,368 @@
+---
+title: "Data Processing"
+editor: visual
+---
+
+## Data acquisition and preparation
+
+### Data acquisition
+
+I downloaded foodborne outbreak records for 2009–2023 through the CDC NORS API. This period starts with electronic NORS reporting and ends with the latest year in the downloaded file. [CDC: Data sources](https://www.cdc.gov/nors/data/)
+
+```{r}
+library(httr)
+library(dplyr)
+library(tidyr)
+library(stringr)
+library(ggplot2)
+library(plotly)
+library(knitr)
+
+dir.create("data-local", showWarnings=FALSE)
+data_file <- "data-local/nors_food_2009_2023.csv"
+
+if (!file.exists(data_file)) {
+  pages <- list()
+  offset <- 0
+  repeat {
+    response <- GET("https://data.cdc.gov/resource/5xkq-dg7x.csv",
+      query=list(
+        "$select"=paste(":id AS record_id", "year", "month", "state", "etiology",
+          "etiology_status", "setting", "illnesses", "hospitalizations",
+          "info_on_hospitalizations", "food_vehicle", "ifsac_category", sep=","),
+        "$where"="primary_mode='Food' AND year between 2009 and 2023",
+        "$order"=":id", "$limit"=5000, "$offset"=offset),
+      config=httr::config(connecttimeout=60, timeout=180))
+    page <- read.csv(text=content(response, as="text", encoding="UTF-8"),
+                     colClasses="character", na.strings=c("", "NA"))
+    pages[[length(pages)+1]] <- page
+    if (nrow(page)<5000) break
+    offset <- offset+5000
+  }
+  raw <- bind_rows(pages)
+  write.csv(raw, data_file, row.names=FALSE, fileEncoding="UTF-8")
+}
+raw <- read.csv(data_file, colClasses="character", na.strings=c("", "NA"),
+                fileEncoding="UTF-8")
+```
+
+Records were retrieved in pages of 5,000 and saved locally for reuse.
+
+### Variables and cleaning decisions
+
+Each row is an outbreak report. The API row ID is used to check repeated downloads; different IDs with identical public summaries are retained because they cannot be verified as the same outbreak.
+
+Hospitalization percentage equals hospitalized cases divided by cases with known hospitalization status, multiplied by 100. Counts must be present, nonnegative integers with hospitalized ≤ known-status ≤ illnesses; illnesses must be at least two and the known-status denominator must exceed zero. [CDC: Field descriptions](https://data.cdc.gov/Foodborne-Waterborne-and-Related-Diseases/NORS/5xkq-dg7x/about_data)
+
+```{r}
+duplicate_ids <- sum(duplicated(raw$record_id))
+raw_unique <- raw |> distinct(record_id, .keep_all=TRUE)
+outbreaks <- raw_unique |>
+  mutate(across(c(year, month, illnesses, hospitalizations, info_on_hospitalizations),
+                as.numeric),
+         across(c(etiology, etiology_status, setting, ifsac_category, food_vehicle),
+                ~na_if(na_if(str_squish(.x), ""), "Unknown")),
+         ifsac_category=na_if(ifsac_category, "N/A"),
+         invalid_counts=coalesce(
+           illnesses<2 | illnesses!=floor(illnesses) |
+           hospitalizations<0 | hospitalizations!=floor(hospitalizations) |
+           info_on_hospitalizations<0 |
+           info_on_hospitalizations!=floor(info_on_hospitalizations) |
+           hospitalizations>info_on_hospitalizations |
+           info_on_hospitalizations>illnesses, FALSE),
+         valid_hosp=!is.na(illnesses) & !is.na(hospitalizations) &
+           !is.na(info_on_hospitalizations) & info_on_hospitalizations>0 &
+           !invalid_counts,
+         hosp_percent=ifelse(valid_hosp,
+           100*hospitalizations/info_on_hospitalizations, NA_real_))
+
+
+```
+
+No API IDs were repeated. One report failed the count checks. Blank and Unknown labels are treated as missing, as is N/A in the IFSAC food category; missing counts are never replaced with zero.
+
+The study includes confirmed single-agent reports. Norovirus genogroups and Salmonella/Campylobacter species are combined within their respective groups; Shiga toxin-producing Escherichia coli is abbreviated as STEC. The term agent includes both pathogens and toxins.
+
+Restaurant subtypes are combined, as are the two private-residence labels. Reports with several settings retain a Multiple settings label. Setting refers to where food was prepared. Food categories use CDC's supplied IFSAC classification; no category is inferred from the food description.
+
+```{r}
+outbreaks <- outbreaks |>
+  mutate(single_agent=!is.na(etiology) & !str_detect(coalesce(etiology, ""), ";"),
+    agent=case_when(
+      !single_agent ~ NA_character_,
+      str_detect(etiology, "^Norovirus") ~ "Norovirus",
+      str_detect(etiology, "^Salmonella") ~ "Salmonella",
+      str_detect(etiology, "^Campylobacter") ~ "Campylobacter",
+      etiology=="Escherichia coli, Shiga toxin-producing" ~ "STEC",
+      TRUE ~ etiology),
+    setting_group=case_when(
+      is.na(setting) ~ "Unknown setting",
+      str_detect(setting, ";") ~ "Multiple settings",
+      setting %in% c("Private home/residence", "Residence - Single-family home") ~ "Private home/residence",
+      str_detect(setting, "^Restaurant:") ~ "Restaurant",
+      TRUE ~ setting))
+
+# Intermediate samples document selection; they are not the study EDA sample.
+confirmed_all <- outbreaks |> filter(single_agent, etiology_status=="Confirmed")
+eligible_single <- confirmed_all |> filter(valid_hosp)
+
+# The six common agents are selected by frequency before examining hospitalization percentages.
+agent_levels <- confirmed_all |> count(agent, sort=TRUE) |>
+  arrange(desc(n), agent) |> slice_head(n=6) |> pull(agent)
+dat <- eligible_single |> filter(agent %in% agent_levels)
+
+
+```
+
+The six agent groups were ranked by outbreak frequency among all 5,364 confirmed single-agent reports, before applying the hospitalization requirements to those selected groups. They cover 82.1% of confirmed single-agent reports before outcome eligibility and 82.0% afterward. Missing setting or food information does not exclude a report from the main cohort.
+
+```{r}
+sample_flow <- data.frame(
+  Step=c("Downloaded foodborne outbreaks, 2009-2023",
+    "Keep one confirmed reported agent",
+    "Require usable hospitalization counts and denominator",
+    "Keep six groups ranked in all confirmed single-agent reports"),
+  `Outbreaks retained`=c(nrow(outbreaks), nrow(confirmed_all),
+    nrow(eligible_single), nrow(dat)),
+  `Removed at this step`=c(NA_integer_,
+    nrow(outbreaks)-nrow(confirmed_all),
+    nrow(confirmed_all)-nrow(eligible_single),
+    nrow(eligible_single)-nrow(dat)), check.names=FALSE)
+kable(sample_flow, row.names=FALSE,
+      caption="Sample selection: from downloaded records to the final study cohort.")
+```
+
+Only confirmed reports with usable hospitalization information are compared, so the findings apply to this selected sample. CDC's confirmation criteria vary by agent and do not always require laboratory testing. [CDC: Confirmation criteria](https://www.cdc.gov/foodborne-outbreaks/php/confirming-cause/)
+
+## Exploratory data analysis
+
+All EDA and outcome analyses below use the same six-agent study cohort (4,134 outbreaks).
+
+```{r}
+# Categorical percentages use all study outbreaks, including those with missing X.
+study_categories <- bind_rows(
+  dat |> transmute(Variable="Confirmed agent (X)", Category=agent),
+  dat |> transmute(Variable="Preparation setting (X)",
+    Category=ifelse(setting_group=="Unknown setting", NA_character_, setting_group)),
+  dat |> transmute(Variable="Official IFSAC food category (X)", Category=ifsac_category))
+
+category_missing <- study_categories |> group_by(Variable) |>
+  summarise(`Missing, n (%)`=sprintf("%s (%.1f)", sum(is.na(Category)),
+    100*mean(is.na(Category))), .groups="drop")
+
+study_characteristics <- study_categories |> filter(!is.na(Category)) |>
+  count(Variable, Category, name="Count") |>
+  group_by(Variable) |> arrange(desc(Count), Category, .by_group=TRUE) |>
+  mutate(`n (%)`=sprintf("%s (%.1f)", Count, 100*Count/nrow(dat))) |>
+  left_join(category_missing, by="Variable") |>
+  mutate(`Missing, n (%)`=ifelse(row_number()==1, `Missing, n (%)`, "")) |>
+  ungroup() |>
+  transmute(Variable, Category, `n (%)`, `Mean (SD)`="",
+    `Median (Q1, Q3)`="", `Missing, n (%)`)
+
+study_characteristics <- bind_rows(study_characteristics,
+  data.frame(Variable="Hospitalization percentage (Y)", Category="Per outbreak (%)",
+    `n (%)`=sprintf("%s (%.1f)", sum(!is.na(dat$hosp_percent)),
+      100*mean(!is.na(dat$hosp_percent))),
+    `Mean (SD)`=sprintf("%.1f (%.1f)", mean(dat$hosp_percent, na.rm=TRUE),
+      sd(dat$hosp_percent, na.rm=TRUE)),
+    `Median (Q1, Q3)`=sprintf("%.1f (%.1f, %.1f)",
+      median(dat$hosp_percent, na.rm=TRUE), quantile(dat$hosp_percent, .25, na.rm=TRUE),
+      quantile(dat$hosp_percent, .75, na.rm=TRUE)),
+    `Missing, n (%)`=sprintf("%s (%.1f)", sum(is.na(dat$hosp_percent)),
+      100*mean(is.na(dat$hosp_percent))), check.names=FALSE))
+
+study_characteristics <- study_characteristics |> group_by(Variable) |>
+  mutate(Variable=ifelse(row_number()==1, Variable, "")) |> ungroup()
+
+kable(study_characteristics, format="html", row.names=FALSE,
+  table.attr='class="table study-characteristics"',
+  caption="Table 1. Study characteristics: three explanatory variables and outbreak hospitalization percentage (4,134 outbreaks).")
+```
+
+Categorical variables are summarized as outbreak counts and percentages of all 4,134 study records; missing values are reported separately for each variable. All observed categories are listed. Restaurant subtypes are combined under Restaurant, the two private-residence labels are combined, and multiple preparation settings are retained as Multiple settings, consistent with the setting plots. The outcome is summarized by the mean (standard deviation) and median, with Q1 and Q3 showing the 25th and 75th percentiles. These are outbreak-level summaries, not the pooled case-level hospitalization percentage.
+
+Table 1 includes all observed categories. Food categories are missing in 53.7% of records and settings in 12.4%, so analyses requiring these fields use smaller samples; the following figures show the main features of this sample.
+
+### 1. Distributions of X and Y
+
+The interactive pies show the category shares in Table 1. Hover over a slice for its category, outbreak count, and percentage of all 4,134 study outbreaks. Less frequent categories are combined only for display; the original categories remain in the data.
+
+```{r}
+categorical_counts <- bind_rows(
+  dat |> count(Variable="Confirmed agent", Category=agent, name="Outbreaks"),
+  dat |> count(Variable="Preparation setting", Category=setting_group, name="Outbreaks"),
+  dat |> count(Variable="IFSAC food category",
+    Category=coalesce(ifsac_category, "No usable category"), name="Outbreaks"))
+
+```
+
+```{r}
+# Agent pies include all six groups; setting/food pies show five named categories and the remainder.
+# Missing information remains a separate slice and is included in the denominator.
+pie_data <- categorical_counts |>
+  mutate(Missing=Category %in% c("Unknown setting", "No usable category")) |>
+  group_by(Variable, Missing) |>
+  arrange(desc(Outbreaks), Category, .by_group=TRUE) |>
+  mutate(Display=case_when(
+    Missing ~ "Missing / unavailable",
+    Variable=="Confirmed agent" | row_number()<=5 ~ Category,
+    TRUE ~ "Other categories")) |>
+  group_by(Variable, Display) |>
+  summarise(Outbreaks=sum(Outbreaks), .groups="drop") |>
+  mutate(Percent=100*Outbreaks/nrow(dat),
+    Label=ifelse(Percent>=3, sprintf("%.1f%%", Percent), ""),
+    Hover=paste0(Display, "<br>Study outbreaks: ", Outbreaks,
+      "<br>Share of all 4,134 outbreaks: ", sprintf("%.1f%%", Percent)))
+```
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4.5
+plot_ly(filter(pie_data, Variable=="Confirmed agent"),
+  labels=~Display, values=~Outbreaks, type="pie", sort=FALSE,
+  text=~Label, textinfo="text", textposition="inside",
+  hovertext=~Hover, hoverinfo="text",
+  marker=list(colors=c("#7ABBDB", "#A51C36", "#84BA42", "#DBB428",
+                       "#D4562E", "#682487", "#4485C7"),
+              line=list(color="white", width=1))) |>
+  layout(font=list(family="Arial", size=13),
+         paper_bgcolor="white", legend=list(title=list(text="Category")))
+```
+
+Figure 1. Study-sample shares by confirmed agent. Hover for the category, count, and share of all 4,134 outbreaks. Slices below 3% are retained without printed percentage labels.
+
+Salmonella (38.4%) and Norovirus (38.0%) dominate the study sample, together accounting for just over three-quarters of outbreaks. Each of the other four agents accounts for less than 10%.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4.5
+plot_ly(filter(pie_data, Variable=="Preparation setting"),
+  labels=~Display, values=~Outbreaks, type="pie", sort=FALSE,
+  text=~Label, textinfo="text", textposition="inside",
+  hovertext=~Hover, hoverinfo="text",
+  marker=list(colors=c("#7ABBDB", "#A51C36", "#84BA42", "#DBB428",
+                       "#D4562E", "#682487", "#4485C7"),
+              line=list(color="white", width=1))) |>
+  layout(font=list(family="Arial", size=13),
+         paper_bgcolor="white", legend=list(title=list(text="Category")))
+```
+
+Figure 2. Study-sample shares by preparation setting. Hover for the category, count, and share of all 4,134 outbreaks. Slices below 3% are retained without printed percentage labels. Missing information and the combined remainder are shown separately.
+
+Restaurant is the largest named setting, accounting for 43.6% of all study outbreaks, followed by private homes/residences at 13.8%. The data do not count how many meals each setting serves, so these shares cannot tell us the risk per meal.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4.5
+plot_ly(filter(pie_data, Variable=="IFSAC food category"),
+  labels=~Display, values=~Outbreaks, type="pie", sort=FALSE,
+  text=~Label, textinfo="text", textposition="inside",
+  hovertext=~Hover, hoverinfo="text",
+  marker=list(colors=c("#7ABBDB", "#A51C36", "#84BA42", "#DBB428",
+                       "#D4562E", "#682487", "#4485C7"),
+              line=list(color="white", width=1))) |>
+  layout(font=list(family="Arial", size=13),
+         paper_bgcolor="white", legend=list(title=list(text="Category")))
+```
+
+Figure 3. Study-sample shares by official IFSAC food category. Hover for the category, count, and share of all 4,134 outbreaks. Slices below 3% are retained without printed percentage labels. Missing information and the combined remainder are shown separately.
+
+Excluding missing and nonspecific categories such as Multiple and Other, Fish is the most frequently identified food category (8.7% of all study outbreaks), followed by Chicken (3.7%) and Dairy (3.2%). These percentages use the full cohort, so they remain small partly because more than half of records lack a usable food category.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4
+ggplot(dat, aes(hosp_percent)) +
+  geom_histogram(binwidth=5, boundary=0, fill="#4485C7", color="white") +
+  labs(x="Hospitalized among cases with known hospitalization status (%)",
+       y="Outbreaks") + theme_bw(base_family="Arial", base_size=11)
+```
+
+Figure 4. Distribution of outbreak-level hospitalization percentages among the 4,134 eligible records from the six selected agents.
+
+The distribution is strongly right-skewed: 54.3% of outbreaks reported no hospitalizations, while a smaller group had high hospitalization percentages. The mean outbreak percentage (14.7%) therefore exceeds the median (0%), showing why a single average does not describe the whole distribution.
+
+
+### 2. Missing information over time
+
+Every study record has a usable hospitalization outcome because this was an inclusion rule. The next plot checks the remaining missing information: setting and food category.
+
+```{r}
+missing_by_year <- dat |> group_by(year) |>
+  summarise(`Unknown setting`=100*mean(setting_group=="Unknown setting"),
+    `No usable food category`=100*mean(is.na(ifsac_category)),
+    .groups="drop") |>
+  pivot_longer(-year, names_to="Information", values_to="Percent")
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+ggplot(missing_by_year, aes(year, Percent)) +
+  geom_line(color="#4485C7") + geom_point(color="#A51C36") +
+  facet_wrap(~Information, ncol=2) +
+  scale_y_continuous(limits=c(0, 100)) +
+  labs(x="Onset year", y="Outbreaks without usable information (%)") + theme_bw(base_family="Arial", base_size=11)
+```
+
+Figure 5. Unavailable setting and food information by onset year within the analytical cohort. All included outbreaks have usable hospitalization outcomes.
+
+Food-category information is missing for roughly half the records in every year, so its absence is not confined to one period. Missing settings fell from 22.5% in 2009 to 4.5% in 2019, then rose to 29.4% in 2023, indicating that setting completeness also changed over time.
+
+### 3. Reporting coverage and case counts
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4
+annual <- dat |> count(year, name="Outbreaks")
+ggplot(annual, aes(year, Outbreaks)) +
+  geom_line(color="#4485C7") + geom_point(color="#A51C36") +
+  labs(x="Onset year", y="Analytical-cohort outbreaks") + theme_bw(base_family="Arial", base_size=11)
+```
+
+Figure 6. Number of analytical-cohort outbreaks by year of earliest illness onset, 2009–2023.
+
+Study counts fluctuated between 271 and 356 outbreaks per year during 2009–2019, dropped to 129 in 2020, and partly recovered to 197 by 2023. The line counts outbreaks that meet the study rules; it does not measure the number of infections in the population. The decline beginning in 2020 may partly reflect COVID-19-related changes in dining and gatherings and reduced outbreak investigation capacity, as discussed in a [CDC NORS analysis](https://www.cdc.gov/mmwr/volumes/74/ss/ss7401a1.htm).
+
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4
+numeric_distributions <- dat |>
+  select(illnesses, hospitalizations, info_on_hospitalizations, hosp_percent) |>
+  pivot_longer(everything(), names_to="Measure", values_to="Value")
+```
+
+More than half of the study outbreaks reported no hospitalizations. The following count distributions show that most outbreaks were small.
+
+```{r}
+#| fig-width: 10
+#| fig-height: 7
+count_data <- numeric_distributions |>
+  filter(Measure!="hosp_percent", !is.na(Value)) |>
+  mutate(Measure=recode(Measure,
+    hospitalizations="Hospitalized cases",
+    illnesses="Illness cases",
+    info_on_hospitalizations="Cases with known hospitalization status"),
+    # Only the plotting value is capped; original counts are unchanged.
+    Display_count=ifelse(Value>=51, 51, Value))
+
+ggplot(count_data, aes(Display_count)) +
+  geom_histogram(binwidth=1, boundary=-.5,
+                 fill="#7ABBDB", color="white") +
+  facet_wrap(~Measure, ncol=1, scales="free_y") +
+  scale_x_continuous(breaks=c(0, 10, 20, 30, 40, 51),
+    labels=c("0", "10", "20", "30", "40", "\u226551")) +
+  labs(x="Reported case count (last bar combines all counts of 51 or more)",
+       y="Outbreaks") +
+  theme_bw(base_family="Arial", base_size=11) +
+  theme(panel.grid.minor=element_blank(),
+        strip.background=element_rect(fill="white"),
+        strip.text=element_text(face="bold"))
+```
+
+Figure 7. Case-count distributions in the 4,134 study outbreaks. Bars represent individual counts from 0 to 50; the final bar, labelled ≥51, combines all counts of 51 or more. Vertical scales differ between panels. Every study outbreak appears once in each panel.
+
+Illness and known-status counts are concentrated at low values: their medians are 10 and 9 cases per outbreak. Only 7.8% of outbreaks exceed 50 illnesses and 6.2% exceed 50 known-status cases; the final bars retain these larger outbreaks as a combined display group. Subsequent analyses use the original counts.
+

@@ -1,0 +1,31 @@
+project:
+  type: website
+  output-dir: docs
+  render:
+    - index.qmd
+    - data-processing.qmd
+
+website:
+  title: "Foodborne Outbreaks"
+  navbar:
+    left:
+      - href: index.qmd
+        text: Report
+      - href: data-processing.qmd
+        text: Data Processing
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    mainfont: Arial
+    fontsize: 17px
+    toc: true
+    toc-title: "On this page"
+    embed-resources: true
+    code-fold: true
+    code-summary: "Show R code"
+
+execute:
+  warning: false
+  message: false

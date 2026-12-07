@@ -1,0 +1,328 @@
+---
+title: "Hospitalization in Foodborne Outbreaks Involving Six Common Confirmed Agents"
+author: "Sabrina_Zhang"
+editor: visual
+---
+
+## Introduction
+
+Foodborne outbreaks differ in their size and the proportion of cases hospitalized. Understanding how hospitalization varies with the reported cause and food-preparation setting can help describe outbreak burden and guide questions for prevention and investigation. The unit of analysis here is an outbreak record, rather than an individual patient.
+
+Research question: Among U.S. foodborne outbreaks involving the six most frequently reported confirmed single-agent groups during 2009–2023, how does hospitalization vary by agent, preparation setting, and food category? The six groups are Norovirus, Salmonella, STEC, Campylobacter, Ciguatoxin, and Scombroid toxin. They are selected by reporting frequency, not by hospitalization percentage. Only records with a usable hospitalization outcome enter the study. Food and setting information is required only for comparisons using those fields.
+
+The data come from CDC's [National Outbreak Reporting System (NORS)](https://data.cdc.gov/Foodborne-Waterborne-and-Related-Diseases/NORS/5xkq-dg7x). An outbreak involves at least two similar illnesses resulting from a common exposure. Health departments investigate outbreaks and voluntarily report them to CDC. These records describe reported outbreaks, not all foodborne infections in the population. [CDC: Using NORS Data](https://www.cdc.gov/nors/data/)
+
+## Methods
+
+CDC API records were restricted to foodborne outbreaks beginning in 2009–2023. The six agent groups were ranked by outbreak frequency among all 5,364 confirmed single-agent reports. Applying these groups and the hospitalization requirements yielded 4,134 study outbreaks. Restaurant subtypes and selected agent labels were combined consistently; missing food and setting information was retained except in comparisons requiring those fields.
+
+Frequency summaries and distribution plots were used to explore the study sample. Results compare hospitalization by agent, setting, food category, year, and exposure state, with within-agent comparisons to examine differences hidden by overall summaries. Static figures were created with ggplot2 and interactive figures with Plotly. The Data Processing page in the navigation bar provides the acquisition code, cleaning decisions, sample-selection counts, and EDA.
+
+```{r}
+source("prepare-data.R")
+```
+
+### Hospitalization measures
+
+For each outbreak, the hospitalization percentage is $100H_i/K_i$, where $H_i$ is the hospitalized count and $K_i$ is the number of cases with known hospitalization status. For a comparison group $g$, pooled means adding the counts before calculating the percentage:
+
+$$
+P_g = \frac{\sum_{i\in g} H_i}{\sum_{i\in g} K_i}\times100.
+$$
+
+For example, outbreaks with 1/2 and 10/100 hospitalized cases have a pooled percentage of 11/102 = 10.8%, rather than the unweighted mean of 50% and 10% (30%). This hypothetical example shows why outbreaks with more known-status cases contribute more to the pooled result. The sample characteristics on the Data Processing page and the violin plot instead summarize individual outbreaks. Both calculations use outbreak cases with known hospitalization status; neither includes the general population as its denominator.
+
+## Results
+
+### 1. Causative agent and hospitalization
+
+```{r}
+agent_results <- dat |>
+  group_by(agent) |>
+  summarise(Outbreaks=n(), Hospitalizations=sum(hospitalizations),
+    `Known-status cases`=sum(info_on_hospitalizations),
+    `Pooled hospitalized (%)`=100*Hospitalizations/`Known-status cases`,
+    `Median outbreak hospitalization (%)`=median(hosp_percent), .groups="drop") |>
+  arrange(desc(`Pooled hospitalized (%)`))
+kable(agent_results, digits=2, row.names=FALSE,
+      caption="Table 1. Hospitalization by confirmed single agent.")
+```
+
+Hospitalization differed substantially across the six common confirmed agents. STEC had the highest pooled percentage, about 33%, followed by Salmonella at about 22%; Norovirus was much lower, at about 1%. The comparison covers these six selected agents, so it does not rank agents that were left out of the study.
+
+
+The violin plot shows how outbreak percentages vary within each agent, complementing the pooled case-level summary.
+
+```{r}
+#| fig-width: 10
+#| fig-height: 5
+# Horizontal jitter separates overlapping points without changing their percentages.
+set.seed(566)
+agent_distribution <- ggplot(dat,
+  aes(factor(agent, levels=agent_results$agent), hosp_percent)) +
+  geom_violin(fill="#7ABBDB", trim=TRUE, scale="width") +
+  geom_jitter(width=.15, height=0, alpha=.12, size=.9, color="#4485C7") +
+  labs(x="Confirmed agent", y="Hospitalized among known-status cases (%) per outbreak") +
+  theme_bw(base_family="Arial", base_size=11) + theme(axis.text.x=element_text(angle=25, hjust=1))
+agent_distribution
+```
+
+Figure 1. Outbreak-level hospitalization distributions for the six common confirmed agents (4,134 outbreaks). Violin widths show within-group density; dots show individual outbreaks with horizontal jitter only.
+
+STEC and Salmonella show higher outbreak percentages, while Norovirus and the toxin groups concentrate near zero with occasional high values. Violin width represents relative density within each agent, not the number of outbreaks; the points preserve individual observations.
+
+### 2. Setting comparisons: pooled and within-agent results
+
+I compared the five most frequently reported named single settings in the study cohort, excluding unknown, multiple, and Other settings. The pooled table and both heatmaps use the same 2,791 outbreaks; separating the agents changes the grouping, not the sample.
+
+```{r}
+setting_levels <- dat |>
+  filter(!setting_group %in% c("Unknown setting", "Multiple settings", "Other")) |>
+  count(setting_group, sort=TRUE) |> arrange(desc(n), setting_group) |>
+  slice_head(n=5) |> pull(setting_group)
+
+setting_sample <- dat |> filter(setting_group %in% setting_levels)
+setting_results <- setting_sample |>
+  group_by(setting_group) |>
+  summarise(Outbreaks=n(), Hospitalizations=sum(hospitalizations),
+    `Known-status cases`=sum(info_on_hospitalizations),
+    `Pooled hospitalized (%)`=100*Hospitalizations/`Known-status cases`, .groups="drop")
+kable(setting_results, digits=2, row.names=FALSE,
+      caption="Table 2. Five named settings, restricted to the six confirmed agents used in the stratified heatmap.")
+```
+
+Among the five displayed settings, private homes/residences have the highest pooled hospitalization percentage (22.2%), compared with 7.7% for restaurants. Banquet facilities have the lowest pooled percentage (1.4%); the heatmap below checks whether these overall contrasts are also visible within agents.
+
+```{r}
+
+setting_agent <- setting_sample |>
+  group_by(agent, setting_group) |>
+  summarise(outbreaks=n(), hospitalized=sum(hospitalizations),
+    known=sum(info_on_hospitalizations), percent=100*hospitalized/known, .groups="drop") |>
+  complete(agent=agent_levels, setting_group=setting_levels) |>
+  mutate(label=ifelse(is.na(percent), "No data", sprintf("%.1f", percent)))
+```
+
+```{r}
+#| fig-width: 11
+#| fig-height: 5
+setting_plot <- ggplot(setting_agent, aes(agent, setting_group, fill=percent,
+    text=paste("Outbreaks:", outbreaks, "<br>Hospitalized:", hospitalized,
+               "<br>Known-status cases:", known))) +
+  geom_tile(color="black", linewidth=.2) +
+  geom_text(aes(label=label), color="black", size=3) +
+  scale_fill_gradient(low="white", high="#7ABBDB", na.value="white") +
+  labs(x="Confirmed agent", y="Food-preparation setting", fill="Hospitalized (%)") +
+  theme_bw(base_family="Arial", base_size=11) + theme(axis.text.x=element_text(angle=25, hjust=1))
+ggplotly(setting_plot, tooltip=c("x", "y", "fill", "text"))
+```
+
+Figure 2. Pooled hospitalization percentages by preparation setting and confirmed agent, using the same 2,791 outbreaks as the pooled setting table. Hover for counts; No data is not zero.
+
+Each cell shows the percentage hospitalized among known-status cases. No data means there were no study outbreaks in that combination; 0% means outbreaks were recorded but none of their known-status cases were hospitalized. Hover to check the counts, because a high percentage based on very few cases can change sharply with one additional case.
+
+Within Salmonella and STEC, private-home percentages remain higher than restaurant percentages, but the differences are smaller than the pooled contrast. Norovirus is low in both settings, while Campylobacter and Scombroid toxin show the opposite direction. The direction changes across agents, so the overall private-home-versus-restaurant difference should not be read as the effect of the setting itself.
+
+```{r}
+#| fig-width: 9
+#| fig-height: 4.5
+# An absent combination has zero study outbreaks, not a measured 0% hospitalization.
+setting_counts <- setting_agent |>
+  mutate(Outbreaks=coalesce(outbreaks, 0L))
+
+setting_count_plot <- ggplot(setting_counts,
+  aes(agent, setting_group, fill=Outbreaks,
+      text=paste0("Study outbreaks: ", Outbreaks))) +
+  geom_tile(color="black", linewidth=.2) +
+  geom_text(aes(label=Outbreaks), color="black", size=3) +
+  scale_fill_gradient(low="white", high="#7ABBDB") +
+  scale_y_discrete(labels=c(
+    "Banquet Facility (food prepared and served on-site)"="Banquet facility",
+    "Caterer"="Caterer",
+    "Grocery store/bakery/deli/convenience store"="Grocery/bakery/deli",
+    "Private home/residence"="Private home/residence",
+    "Restaurant"="Restaurant")) +
+  labs(x="Confirmed agent", y="Food-preparation setting", fill="Outbreaks") +
+  theme_bw(base_family="Arial", base_size=10) +
+  theme(axis.text.x=element_text(angle=25, hjust=1))
+
+ggplotly(setting_count_plot, tooltip=c("x", "y", "text"), width=650, height=400) |>
+  layout(font=list(family="Arial", size=10), margin=list(l=150, r=30, t=20, b=60)) |>
+  config(responsive=TRUE, scrollZoom=FALSE, displayModeBar=FALSE)
+```
+
+Figure 3. Numbers of study outbreaks by setting and agent. The same five settings, six agents, and 2,791 outbreaks are used in the preceding hospitalization heatmap. Cell labels are outbreak counts; zero means no study outbreak was observed for that combination, not a hospitalization percentage of zero.
+
+Restaurant outbreaks were more often associated with Norovirus than Salmonella (908 versus 566), while private-home outbreaks showed the opposite pattern (54 versus 248). This difference helps explain why the overall hospitalization percentages should be interpreted alongside the agent-specific results.
+
+### 3. Food category: a restricted analysis
+
+I first compared reports with and without a supplied IFSAC category. For the food-specific comparison, I selected the six most frequently reported categories after excluding Multiple, Other, and missing categories. The pooled food table and within-agent plot use the same 919 outbreaks.
+
+```{r}
+food_coverage <- dat |>
+  mutate(food_information=ifelse(is.na(ifsac_category), "Missing category", "Category supplied")) |>
+  group_by(food_information) |>
+  summarise(Outbreaks=n(), `Known-status cases`=sum(info_on_hospitalizations),
+    `Median illnesses`=median(illnesses),
+    `Pooled hospitalized (%)`=100*sum(hospitalizations)/sum(info_on_hospitalizations),
+    .groups="drop")
+kable(food_coverage, digits=1, row.names=FALSE,
+      caption="Table 3. Compare records with and without a supplied food category.")
+```
+
+An IFSAC category was recorded for 1,913 outbreaks, including Multiple and Other; 919 outbreaks belonged to the six specific categories compared below. Pooled hospitalization was 14.8% among records with a supplied category and 9.1% among those without one.
+
+```{r}
+
+food_levels <- dat |>
+  filter(!is.na(ifsac_category), !ifsac_category %in% c("Multiple", "Other", "Unknown")) |>
+  count(ifsac_category, sort=TRUE) |> arrange(desc(n), ifsac_category) |>
+  slice_head(n=6) |> pull(ifsac_category)
+
+food_sample <- dat |> filter(ifsac_category %in% food_levels)
+food_results <- food_sample |>
+  group_by(ifsac_category) |>
+  summarise(Outbreaks=n(), Hospitalizations=sum(hospitalizations),
+    `Known-status cases`=sum(info_on_hospitalizations),
+    `Pooled hospitalized (%)`=100*Hospitalizations/`Known-status cases`, .groups="drop")
+kable(food_results, digits=2, row.names=FALSE,
+      caption="Table 4. Six specific food categories, restricted to the same confirmed-agent records used in the stratified plot.")
+```
+
+Among these six specific food categories, Beef has the highest pooled hospitalization percentage (28.1%) and Fish the lowest (8.8%). Each food total combines different agents. I therefore compare foods within each agent below; otherwise, a food could rank higher simply because its outbreaks involve agents with higher hospitalization percentages.
+
+```{r}
+
+food_agent <- food_sample |>
+  group_by(agent, ifsac_category) |>
+  summarise(outbreaks=n(), hospitalized=sum(hospitalizations),
+    known=sum(info_on_hospitalizations), percent=100*hospitalized/known, .groups="drop")
+
+
+```
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4
+food_plot <- ggplot(food_agent, aes(percent, ifsac_category,
+    text=paste("Outbreaks:", outbreaks, "<br>Hospitalized:", hospitalized,
+               "<br>Known-status cases:", known))) +
+  geom_point(color="#4485C7", size=2.5) +
+  facet_wrap(~agent, ncol=3) +
+  labs(x="Pooled hospitalized among known-status cases (%)", y="IFSAC food category") +
+  theme_bw(base_family="Arial", base_size=9) +
+  theme(panel.spacing.y=grid::unit(.6, "cm"),
+        panel.spacing.x=grid::unit(.25, "cm"),
+        strip.background=element_rect(fill="white"))
+ggplotly(food_plot, tooltip=c("x", "y", "text"), width=650, height=400) |>
+  layout(autosize=TRUE, margin=list(l=85, r=15, t=25, b=40),
+         font=list(family="Arial", size=10)) |>
+  config(responsive=TRUE, scrollZoom=FALSE, displayModeBar=FALSE)
+```
+
+Figure 4. Food-category comparisons within each study agent, using the same 919 outbreaks as the pooled food table. Points show pooled hospitalization percentages; hover for outbreak and case counts.
+
+The plot compares foods separately for each agent. An empty combination means no study outbreak was recorded, so assigning it 0% would incorrectly imply that cases were observed and none were hospitalized. Hover for the supporting outbreak and case counts.
+
+The overall food ordering is not consistent within agents: Fruits exceed Beef within Salmonella, while Dairy and Vegetable Row Crops exceed Beef within STEC. Some combinations contain very little information. For example, the STEC–Chicken value of 50% comes from one hospitalized case among two known-status cases in one outbreak; one additional case would substantially change that percentage. Only 919 outbreaks have one of the six specific food categories, so this comparison covers a smaller part of the study.
+
+### 4. Time patterns within the common-agent subset
+
+```{r}
+#| fig-width: 7
+#| fig-height: 4
+annual_agents <- dat |> group_by(agent, year) |>
+  summarise(outbreaks=n(), hospitalized=sum(hospitalizations),
+    known=sum(info_on_hospitalizations), percent=100*hospitalized/known, .groups="drop")
+annual_plot <- ggplot(annual_agents, aes(year, percent,
+    text=paste("Outbreaks:", outbreaks, "<br>Known-status cases:", known))) +
+  geom_line(color="#4485C7") + geom_point(color="#A51C36") +
+  facet_wrap(~agent, ncol=3) +
+  labs(x="Onset year", y="Pooled hospitalized (%)") + theme_bw(base_family="Arial", base_size=9) +
+  theme(panel.spacing.y=grid::unit(.6, "cm"),
+        panel.spacing.x=grid::unit(.25, "cm"),
+        strip.background=element_rect(fill="white"))
+ggplotly(annual_plot, tooltip=c("x", "y", "text"), width=650, height=400) |>
+  layout(autosize=TRUE, margin=list(l=85, r=15, t=25, b=40),
+         font=list(family="Arial", size=10)) |>
+  config(responsive=TRUE, scrollZoom=FALSE, displayModeBar=FALSE)
+```
+
+Figure 5. Annual pooled hospitalization percentages within the six common confirmed-agent groups. Hover for the outbreak and known-status case counts supporting each point.
+
+STEC and Salmonella remain above Norovirus across all study years; Norovirus stays below 3%, whereas STEC stays above 20%. Ciguatoxin fluctuates sharply without a clear sustained trend, and its smaller case denominators make annual percentages more sensitive to a few hospitalizations.
+
+### 5. Geography of reported hospitalization burden
+
+State records where exposure occurred. I summarize Multistate outbreaks separately because the data do not allocate their cases to individual states; assigning them to one state would put cases in the wrong place. Puerto Rico is also listed separately because this map uses U.S. state/DC polygons. All these records remain in the other study analyses.
+
+```{r}
+state_lookup <- data.frame(state=c(state.name, "District of Columbia"),
+                           abbreviation=c(state.abb, "DC"))
+state_results <- dat |> group_by(state) |>
+  summarise(outbreaks=n(), hospitalized=sum(hospitalizations),
+    known=sum(info_on_hospitalizations), percent=100*hospitalized/known, .groups="drop")
+mapped_states <- state_lookup |> left_join(state_results, by="state")
+outside_map <- state_results |> filter(!state %in% state_lookup$state)
+kable(outside_map, digits=2, row.names=FALSE,
+      caption="Table 5. Eligible records not allocated to a U.S. state/DC map polygon.")
+```
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+plot_geo(mapped_states, locationmode="USA-states") |>
+  add_trace(type="choropleth", locations=~abbreviation, z=~percent,
+    colorscale=list(list(0, "white"), list(1, "#A51C36")),
+    text=~paste0(state, "<br>2009-2023 study outbreaks: ", outbreaks,
+      "<br>Hospitalized: ", hospitalized, "<br>Known-status cases: ", known,
+      "<br>Pooled hospitalized (%): ", round(percent, 2)), hoverinfo="text") |>
+  colorbar(title="Hospitalized (%)") |>
+  layout(font=list(family="Arial", size=12), paper_bgcolor="white",
+         geo=list(scope="usa", projection=list(type="albers usa")))
+```
+
+Figure 6. Pooled hospitalization among known-status cases by exposure state, combining 2009–2023. For each state, the percentage is the total hospitalized count divided by the total known-status count, multiplied by 100; it is not an average of annual percentages. Alaska and Hawaii appear as insets. Hover for counts and percentages.
+
+West Virginia has the highest pooled percentage among individual states (30.8%), followed by South Dakota (20.1%). West Virginia contributes only five outbreaks and 52 known-status cases, so a few cases can strongly affect its percentage. The map combines agents and has no patient-age information; it cannot show whether geography itself explains the differences.
+
+Multistate and Puerto Rico records remain in the study and are summarized in the separate table above. They are not assigned to a state polygon. The 406 Multistate outbreaks have a pooled hospitalization percentage of 31.9%, compared with 10.0% for the 56 Puerto Rico outbreaks. The groups can contain different agents, so the higher Multistate percentage alone does not show that spreading across states increases hospitalization.
+
+### 6. Where were more study outbreaks reported?
+
+```{r}
+#| fig-width: 10
+#| fig-height: 6
+outbreak_map_data <- mapped_states |>
+  mutate(outbreaks=coalesce(outbreaks, 0L))
+
+plot_geo(outbreak_map_data, locationmode="USA-states") |>
+  add_trace(type="choropleth", locations=~abbreviation, z=~outbreaks,
+    zmin=0, colorscale=list(list(0, "white"), list(1, "#4485C7")),
+    text=~paste0(state, "<br>2009-2023 study outbreaks: ", outbreaks),
+    hoverinfo="text") |>
+  colorbar(title="Study outbreaks") |>
+  layout(font=list(family="Arial", size=12), paper_bgcolor="white",
+         geo=list(scope="usa", projection=list(type="albers usa")))
+```
+
+Figure 7. Number of study outbreaks by exposure state, summed over 2009–2023. The map counts outbreaks, not patients; it includes only the six-agent study cohort. Multistate and Puerto Rico records are reported separately in Table 5.
+
+Minnesota has the most study outbreaks (323), followed by California (270) and Florida (236). These states do not have the highest pooled hospitalization percentages. The map counts reported study outbreaks; it does not divide by state population, so it cannot compare a resident's chance of illness across states.
+
+## Conclusion
+
+Across 4,134 confirmed single-agent foodborne outbreaks during 2009–2023, the most frequently reported agents were not necessarily those with the highest hospitalization percentages. Salmonella and Norovirus together accounted for over three-quarters of study outbreaks, but pooled hospitalization was much higher for STEC (33.0%) and Salmonella (21.5%) than for Norovirus (1.2%). STEC and Salmonella also remained above Norovirus in every study year, making the agent contrast the most consistent finding.
+
+Preparation setting added context, but its association was not uniform across agents. The pooled private-home percentage was higher than the restaurant percentage (22.2% versus 7.7%). The private-home–restaurant gap was smaller within Salmonella and STEC than in the pooled comparison, and it reversed for Campylobacter and Scombroid toxin. Food rankings also changed across agents, with missing categories and sparse combinations further limiting interpretation. Comparing within agents shows which overall differences remain and which change direction.
+
+Minnesota had the most study outbreaks, illustrating that the locations with more reported outbreaks were not necessarily those with higher hospitalization percentages.
+
+## Sources
+
+- [CDC NORS dataset and field descriptions](https://data.cdc.gov/Foodborne-Waterborne-and-Related-Diseases/NORS/5xkq-dg7x/about_data).
+- [CDC NORS: data sources, definitions, and limitations](https://www.cdc.gov/nors/data/).
+
+
+

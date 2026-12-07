@@ -1,0 +1,12 @@
+data-local/
+.quarto/
+.Rproj.user/
+.Rhistory
+.RData
+.Renviron
+*.csv
+*.rds
+*.RData
+*.knit.md
+
+/.quarto/
